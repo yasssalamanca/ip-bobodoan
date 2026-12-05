@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#000000" />
+  <title>Gesture FX</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="stage" id="stage">
+    <!-- Camera feed -->
+    <video
+      id="camera-video"
+      class="camera-video is-mirrored"
+      playsinline
+      muted
+      autoplay
+    ></video>
+
+    <!-- Fullscreen FX & Hand Skeleton Canvas -->
+    <canvas id="fx-canvas" class="fx-canvas"></canvas>
+
+    <!-- Minimal iOS Top HUD -->
+    <header class="top-hud" id="top-hud" hidden>
+      <div class="status-pill" id="status-pill" data-state="ready">
+        <span class="status-dot" id="status-dot"></span>
+        <span class="status-text" id="status-text">Ready</span>
+      </div>
+
+      <div class="hud-actions">
+        <button
+          type="button"
+          class="icon-btn is-active"
+          id="toggle-skeleton-btn"
+          aria-label="Toggle Hand Nodes"
+          aria-pressed="true"
+          title="Garis Sendi"
+        >
+          <!-- SF-style Nodes / Poly icon -->
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6" cy="17" r="2.2" />
+            <circle cx="12" cy="6.5" r="2.2" />
+            <circle cx="18" cy="15.5" r="2.2" />
+            <path d="M7.3 15.1L10.8 8.4" />
+            <path d="M13.3 8.3L16.7 13.7" />
+            <path d="M8.2 16.8L15.8 15.8" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn"
+          id="flip-camera-btn"
+          aria-label="Ganti Kamera"
+          title="Balik Kamera"
+        >
+          <!-- SF-style Flip Camera icon -->
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 11a8 8 0 0 0-14.6-4.5" />
+            <path d="M4 4.5v3.2h3.2" />
+            <path d="M4 13a8 8 0 0 0 14.6 4.5" />
+            <path d="M20 19.5v-3.2h-3.2" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Minimal Bottom Gesture Indicator Dock -->
+    <nav class="gesture-dock" id="gesture-dock" aria-label="Gesture Effects" hidden>
+      <button type="button" class="gesture-pill" data-gesture="rain">
+        <span class="gesture-emoji" aria-hidden="true">👎</span>
+        <span class="gesture-label">Hujan</span>
+      </button>
+      <button type="button" class="gesture-pill" data-gesture="love">
+        <span class="gesture-emoji" aria-hidden="true">🫶</span>
+        <span class="gesture-label">Love</span>
+      </button>
+      <button type="button" class="gesture-pill" data-gesture="rock">
+        <span class="gesture-emoji" aria-hidden="true">🤘</span>
+        <span class="gesture-label">Electric</span>
+      </button>
+    </nav>
+
+    <!-- Clean iOS Onboarding / Permission Sheet -->
+    <section class="setup-overlay" id="setup-overlay">
+      <div class="setup-card">
+        <div class="setup-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 4h-5L7.5 6.5H5a2.5 2.5 0 0 0-2.5 2.5v8.5A2.5 2.5 0 0 0 5 20h14a2.5 2.5 0 0 0 2.5-2.5V9A2.5 2.5 0 0 0 19 6.5h-2.5L14.5 4Z" />
+            <circle cx="12" cy="13" r="3.5" />
+          </svg>
+        </div>
+
+        <h1 class="setup-title">Gesture FX</h1>
+        <p class="setup-subtitle">
+          Tracker sendi tangan real-time dengan efek visual langsung di kamera.
+        </p>
+
+        <div class="gesture-guide">
+          <div class="guide-row">
+            <span class="guide-icon" aria-hidden="true">👎</span>
+            <div class="guide-meta">
+              <span class="guide-name">Thumbs Down</span>
+              <span class="guide-desc">Awan mendung &amp; hujan</span>
+            </div>
+          </div>
+          <div class="guide-row">
+            <span class="guide-icon" aria-hidden="true">🫶</span>
+            <div class="guide-meta">
+              <span class="guide-name">Pose Love</span>
+              <span class="guide-desc">Hati melayang dari tangan</span>
+            </div>
+          </div>
+          <div class="guide-row">
+            <span class="guide-icon" aria-hidden="true">🤘</span>
+            <div class="guide-meta">
+              <span class="guide-name">Rock Sign</span>
+              <span class="guide-desc">Petir neon &amp; percikan bintang</span>
+            </div>
+          </div>
+        </div>
+
+        <p class="setup-error" id="setup-error" hidden></p>
+
+        <button type="button" class="primary-btn" id="start-btn">
+          <span class="btn-spinner" id="btn-spinner" hidden></span>
+          <span id="start-btn-label">Mulai Kamera</span>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
