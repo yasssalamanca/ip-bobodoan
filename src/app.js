@@ -4,6 +4,7 @@ import {
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/vision_bundle.mjs";
 import { analyzeHands, GestureStabilizer } from "./gestures.js";
 import { EffectsEngine } from "./effects.js";
+import { HandLandmarkSmoother } from "./smoothing.js";
 
 const WASM_ROOT =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm";
@@ -56,6 +57,7 @@ const state = {
   handLandmarker: null,
   effects: null,
   stabilizer: new GestureStabilizer({ confirmFrames: 3, holdMs: 360 }),
+  landmarkSmoother: new HandLandmarkSmoother({ minCutoff: 1.6, beta: 0.015, dCutoff: 1.0 }),
   stream: null,
   facingMode: "user",
   showSkeleton: true,
@@ -525,13 +527,14 @@ function tick(now) {
       const detection = state.handLandmarker.detectForVideo(els.video, detectTs);
       const { width, height } = state.effects;
       const mirrored = state.facingMode === "user";
-      state.mappedHands = mapLandmarksToCanvas(
+      const rawMapped = mapLandmarksToCanvas(
         detection?.landmarks,
         els.video,
         width,
         height,
         mirrored
       );
+      state.mappedHands = state.landmarkSmoother.smooth(rawMapped, now);
     } catch {
       // Keep previous landmarks cleanly on transient frame errors
     }
@@ -676,6 +679,7 @@ els.flipCameraBtn.addEventListener("click", async () => {
   try {
     await startCamera(targetMode);
     state.stabilizer.reset();
+    state.landmarkSmoother.reset();
     state.mappedHands = [];
   } catch {
     state.facingMode = prevMode;
