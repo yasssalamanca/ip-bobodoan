@@ -10,23 +10,41 @@ const WASM_ROOT =
 const MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
+const RING_CIRCUMFERENCE = 2 * Math.PI * 52; // ~326.73
+
 const STATUS_LABELS = {
   rain: "Hujan",
   love: "Love",
-  rock: "Electric",
+  sakura: "Sakura",
+  rock: "Spark",
 };
+
+const ORIENTATION_MODES = ["auto", "90", "-90", "0"];
 
 const els = {
   stage: document.getElementById("stage"),
   video: document.getElementById("camera-video"),
   canvas: document.getElementById("fx-canvas"),
+  bgmAudio: document.getElementById("bgm-audio"),
   topHud: document.getElementById("top-hud"),
   statusPill: document.getElementById("status-pill"),
   statusText: document.getElementById("status-text"),
+  toggleMusicBtn: document.getElementById("toggle-music-btn"),
+  orientationBtn: document.getElementById("orientation-btn"),
+  orientationBadge: document.getElementById("orientation-badge"),
   toggleSkeletonBtn: document.getElementById("toggle-skeleton-btn"),
   flipCameraBtn: document.getElementById("flip-camera-btn"),
-  gestureDock: document.getElementById("gesture-dock"),
+  countdownLayer: document.getElementById("countdown-layer"),
+  countdownCard: document.getElementById("countdown-card"),
+  countdownNumber: document.getElementById("countdown-number"),
+  ringProgress: document.getElementById("ring-progress"),
+  bottomDock: document.getElementById("bottom-dock"),
+  runTimerBtn: document.getElementById("run-timer-btn"),
   gesturePills: Array.from(document.querySelectorAll(".gesture-pill")),
+  setupTimerBtns: Array.from(document.querySelectorAll("#setup-timer-group .seg-btn")),
+  hudTimerBtns: Array.from(document.querySelectorAll("#hud-timer-group .seg-btn")),
+  setupMusicToggle: document.getElementById("setup-music-toggle"),
+  setupMusicLabel: document.getElementById("setup-music-label"),
   setupOverlay: document.getElementById("setup-overlay"),
   setupError: document.getElementById("setup-error"),
   startBtn: document.getElementById("start-btn"),
@@ -41,6 +59,18 @@ const state = {
   stream: null,
   facingMode: "user",
   showSkeleton: true,
+  musicEnabled: true,
+  audioUnlocked: false,
+  audioCtx: null,
+  timerSeconds: 0, // 0 = Off, 3, 4, 5
+  countdownActive: false,
+  countdownEndAt: 0,
+  countdownDurationMs: 0,
+  lastTickDigit: null,
+  orientationMode: "auto",
+  sensorAngle: 0,
+  currentWorldAngle: 0,
+  motionListenerAttached: false,
   isRunning: false,
   lastVideoTime: -1,
   lastDetectTs: 0,
@@ -50,9 +80,23 @@ const state = {
   previewExpiresAt: 0,
   lastUiState: "",
   lastUiText: "",
+  lastIconDeg: null,
+  lastCountdownSnapDeg: null,
+  lastOrientationMode: "",
 };
 
-function setLoading(loading, label = "Mulai Kamera") {
+const isIOS =
+  /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+function normalizeAngle(rad) {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function setLoading(loading, label = "Buka Kamera") {
   els.startBtn.disabled = loading;
   els.btnSpinner.hidden = !loading;
   els.startBtnLabel.textContent = label;
@@ -81,7 +125,6 @@ function mapLandmarksToCanvas(rawHands, video, viewW, viewH, mirrored) {
   const vw = video.videoWidth || 1280;
   const vh = video.videoHeight || 720;
 
-  // Match CSS object-fit: cover projection
   const scale = Math.max(viewW / vw, viewH / vh);
   const drawnW = vw * scale;
   const drawnH = vh * scale;
@@ -100,25 +143,245 @@ function mapLandmarksToCanvas(rawHands, video, viewW, viewH, mirrored) {
   );
 }
 
+/* ---------------- Audio & Soft Timer Chimes ---------------- */
+
+function ensureAudioContext() {
+  if (!state.audioCtx) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      state.audioCtx = new AudioCtx();
+    }
+  }
+  if (state.audioCtx && state.audioCtx.state === "suspended") {
+    state.audioCtx.resume().catch(() => {});
+  }
+}
+
+function playSoftBeep(freq, duration = 0.09, gainPeak = 0.08) {
+  if (!state.audioCtx) return;
+  try {
+    const ctx = state.audioCtx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  } catch {
+    // Ignore audio synth errors on locked devices
+  }
+}
+
+async function unlockAudioSession() {
+  ensureAudioContext();
+  if (state.audioUnlocked) return;
+  try {
+    const wasMuted = els.bgmAudio.muted;
+    els.bgmAudio.muted = true;
+    await els.bgmAudio.play();
+    els.bgmAudio.pause();
+    els.bgmAudio.currentTime = 0;
+    els.bgmAudio.muted = wasMuted;
+    state.audioUnlocked = true;
+  } catch {
+    // Will retry on next user tap if blocked
+  }
+}
+
+function syncMusicPlayback(restart = false) {
+  els.toggleMusicBtn.classList.toggle("is-active", state.musicEnabled);
+  els.toggleMusicBtn.setAttribute("aria-pressed", String(state.musicEnabled));
+  els.setupMusicToggle.classList.toggle("is-on", state.musicEnabled);
+  els.setupMusicToggle.setAttribute("aria-pressed", String(state.musicEnabled));
+  els.setupMusicLabel.textContent = state.musicEnabled ? "On" : "Off";
+
+  if (!state.isRunning) return;
+
+  if (!state.musicEnabled || state.countdownActive) {
+    els.bgmAudio.pause();
+    if (restart) els.bgmAudio.currentTime = 0;
+    return;
+  }
+
+  if (restart) {
+    els.bgmAudio.currentTime = 0;
+  }
+  els.bgmAudio.muted = false;
+  els.bgmAudio.play().catch(() => {});
+}
+
+/* ---------------- Timer Controls ---------------- */
+
+function setTimerSeconds(sec) {
+  const valid = [0, 3, 4, 5].includes(sec) ? sec : 0;
+  state.timerSeconds = valid;
+
+  for (const btn of [...els.setupTimerBtns, ...els.hudTimerBtns]) {
+    btn.classList.toggle("is-selected", Number(btn.dataset.timer) === valid);
+  }
+
+  els.runTimerBtn.hidden = valid === 0;
+  if (valid === 0 && state.countdownActive) {
+    cancelCountdown();
+  }
+}
+
+function startCountdown() {
+  if (state.timerSeconds <= 0) return;
+  ensureAudioContext();
+  state.countdownDurationMs = state.timerSeconds * 1000;
+  state.countdownEndAt = performance.now() + state.countdownDurationMs;
+  state.countdownActive = true;
+  state.lastTickDigit = null;
+  state.stabilizer.reset();
+  state.previewGesture = null;
+
+  els.bgmAudio.pause();
+  els.bgmAudio.currentTime = 0;
+  els.countdownLayer.hidden = false;
+  els.ringProgress.style.strokeDasharray = String(RING_CIRCUMFERENCE);
+  els.ringProgress.style.strokeDashoffset = "0";
+}
+
+function cancelCountdown() {
+  state.countdownActive = false;
+  state.lastTickDigit = null;
+  els.countdownLayer.hidden = true;
+  syncMusicPlayback(false);
+}
+
+function updateCountdown(now) {
+  if (!state.countdownActive) return;
+
+  const remainingMs = state.countdownEndAt - now;
+  if (remainingMs <= 0) {
+    state.countdownActive = false;
+    state.lastTickDigit = null;
+    els.countdownLayer.hidden = true;
+    playSoftBeep(880, 0.14, 0.1);
+    syncMusicPlayback(true);
+    return;
+  }
+
+  const digit = Math.ceil(remainingMs / 1000);
+  if (digit !== state.lastTickDigit) {
+    state.lastTickDigit = digit;
+    els.countdownNumber.textContent = String(digit);
+    playSoftBeep(620, 0.08, 0.07);
+  }
+
+  const progress = Math.max(0, Math.min(1, remainingMs / state.countdownDurationMs));
+  const offset = RING_CIRCUMFERENCE * (1 - progress);
+  els.ringProgress.style.strokeDashoffset = offset.toFixed(2);
+}
+
+/* ---------------- Device Orientation / Tilt Tracking ---------------- */
+
+function getTargetWorldAngle() {
+  if (state.orientationMode === "90") return Math.PI * 0.5;
+  if (state.orientationMode === "-90") return -Math.PI * 0.5;
+  if (state.orientationMode === "0") return 0;
+  return state.sensorAngle;
+}
+
+function handleDeviceMotion(event) {
+  const acc = event.accelerationIncludingGravity;
+  if (!acc || acc.x == null || acc.y == null) return;
+
+  // Normalize iOS vs Android W3C gravity direction
+  let gx = isIOS ? -acc.x : acc.x;
+  let gy = isIOS ? -acc.y : acc.y;
+
+  // Ignore nearly flat phone (lying on table) to avoid wild spinning
+  if (Math.hypot(gx, gy) < 4.2) return;
+
+  // Convert hardware up-vector (gx, -gy) into current viewport coordinates
+  let ux = gx;
+  let uy = -gy;
+
+  const screenAngle = window.screen?.orientation?.angle ?? window.orientation ?? 0;
+  if (screenAngle) {
+    const rad = (-screenAngle * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const rx = ux * c - uy * s;
+    const ry = ux * s + uy * c;
+    ux = rx;
+    uy = ry;
+  }
+
+  state.sensorAngle = Math.atan2(ux, -uy);
+}
+
+async function enableMotionTracking() {
+  if (state.motionListenerAttached) return;
+  try {
+    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+      const res = await DeviceMotionEvent.requestPermission();
+      if (res !== "granted") return;
+    }
+    window.addEventListener("devicemotion", handleDeviceMotion, { passive: true });
+    state.motionListenerAttached = true;
+  } catch {
+    // Desktop or restricted device: stays cleanly at 0 or manual toggle
+  }
+}
+
+function updateOrientationButtonUI() {
+  const mode = state.orientationMode;
+  const icon = els.orientationBtn.querySelector("svg");
+  const deg = (state.currentWorldAngle * 180) / Math.PI;
+  const iconDeg = mode === "auto" ? Math.round(deg) : Number(mode);
+  const snapDeg = Math.abs(deg) > 45 ? Math.round(deg / 90) * 90 : 0;
+
+  if (state.lastOrientationMode !== mode) {
+    state.lastOrientationMode = mode;
+    if (mode === "auto") {
+      els.orientationBadge.hidden = true;
+      els.orientationBtn.classList.remove("is-active");
+      els.orientationBtn.title = "Orientasi Efek (Auto)";
+    } else {
+      els.orientationBadge.hidden = false;
+      els.orientationBadge.textContent = mode === "0" ? "0°" : `${mode}°`;
+      els.orientationBtn.classList.add("is-active");
+      els.orientationBtn.title = `Orientasi Efek (${mode}°)`;
+    }
+  }
+
+  if (icon && state.lastIconDeg !== iconDeg) {
+    state.lastIconDeg = iconDeg;
+    icon.style.transform = `rotate(${iconDeg}deg)`;
+  }
+
+  if (state.lastCountdownSnapDeg !== snapDeg) {
+    state.lastCountdownSnapDeg = snapDeg;
+    els.countdownCard.style.transform = `rotate(${snapDeg}deg)`;
+  }
+}
+
+/* ---------------- MediaPipe & Camera ---------------- */
+
 async function createHandLandmarker() {
   const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
-  const baseOptions = {
-    modelAssetPath: MODEL_URL,
-  };
-
+  const baseOptions = { modelAssetPath: MODEL_URL };
   const options = {
     baseOptions: { ...baseOptions, delegate: "GPU" },
     runningMode: "VIDEO",
-    numHands: 2,
-    minHandDetectionConfidence: 0.55,
-    minHandPresenceConfidence: 0.55,
+    numHands: 4,
+    minHandDetectionConfidence: 0.52,
+    minHandPresenceConfidence: 0.52,
     minTrackingConfidence: 0.5,
   };
 
   try {
     return await HandLandmarker.createFromOptions(vision, options);
   } catch {
-    // Automatic fallback to CPU delegate if WebGL delegate isn't supported
     return await HandLandmarker.createFromOptions(vision, {
       ...options,
       baseOptions: { ...baseOptions, delegate: "CPU" },
@@ -128,9 +391,7 @@ async function createHandLandmarker() {
 
 async function startCamera(facingMode) {
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    throw new Error(
-      "INSECURE_CONTEXT"
-    );
+    throw new Error("INSECURE_CONTEXT");
   }
 
   const prevStream = state.stream;
@@ -169,11 +430,8 @@ async function startCamera(facingMode) {
       els.video.removeEventListener("loadedmetadata", onReady);
       resolve();
     };
-    if (els.video.readyState >= 1) {
-      resolve();
-    } else {
-      els.video.addEventListener("loadedmetadata", onReady);
-    }
+    if (els.video.readyState >= 1) resolve();
+    else els.video.addEventListener("loadedmetadata", onReady);
   });
 
   await els.video.play();
@@ -181,13 +439,24 @@ async function startCamera(facingMode) {
 }
 
 function updateHud(gestures, handCount) {
-  const activeKey = gestures.primaryGesture;
-  const uiState = activeKey || "ready";
-  const uiText = activeKey
-    ? STATUS_LABELS[activeKey]
-    : handCount > 0
-      ? `${handCount} Tangan`
-      : "Ready";
+  let uiState = "ready";
+  let uiText = "Siap";
+
+  if (state.countdownActive) {
+    uiState = "couple";
+    uiText = `Siap Pose · ${state.lastTickDigit ?? state.timerSeconds}s`;
+  } else if (gestures.primaryGesture) {
+    uiState = gestures.primaryGesture;
+    uiText =
+      handCount >= 3
+        ? `${STATUS_LABELS[uiState]} · Couple`
+        : STATUS_LABELS[uiState];
+  } else if (handCount >= 3) {
+    uiState = "couple";
+    uiText = `${handCount} Tangan · Couple`;
+  } else if (handCount > 0) {
+    uiText = `${handCount} Tangan`;
+  }
 
   if (state.lastUiState !== uiState) {
     state.lastUiState = uiState;
@@ -200,8 +469,7 @@ function updateHud(gestures, handCount) {
 
   for (const pill of els.gesturePills) {
     const key = pill.dataset.gesture;
-    const isActive = Boolean(gestures[key]);
-    pill.classList.toggle("is-active", isActive);
+    pill.classList.toggle("is-active", Boolean(gestures[key]));
   }
 }
 
@@ -220,7 +488,7 @@ function mergePreviewGestures(gestures, now) {
 
   if (key === "love" && (!merged.loveOrigins || merged.loveOrigins.length === 0)) {
     const { width, height } = state.effects;
-    merged.loveOrigins = [{ origin: { x: width * 0.5, y: height * 0.58 }, scale: 120 }];
+    merged.loveOrigins = [{ origin: { x: width * 0.5, y: height * 0.56 }, scale: 120 }];
   }
   return merged;
 }
@@ -231,7 +499,19 @@ function tick(now) {
   const dt = state.lastFrameTime ? (now - state.lastFrameTime) / 1000 : 1 / 60;
   state.lastFrameTime = now;
 
-  // Run hand detection when a fresh video frame arrives
+  // Smoothly interpolate gravity angle for rotated/tilted camera support
+  const targetAngle = getTargetWorldAngle();
+  const diff = normalizeAngle(targetAngle - state.currentWorldAngle);
+  state.currentWorldAngle = normalizeAngle(
+    state.currentWorldAngle + diff * Math.min(1, dt * 8)
+  );
+  state.effects.setWorldAngle(state.currentWorldAngle);
+  updateOrientationButtonUI();
+
+  if (state.countdownActive) {
+    updateCountdown(now);
+  }
+
   if (
     state.handLandmarker &&
     els.video.readyState >= 2 &&
@@ -253,13 +533,27 @@ function tick(now) {
         mirrored
       );
     } catch {
-      // Keep previous frame gracefully on transient inference errors
+      // Keep previous landmarks cleanly on transient frame errors
     }
   }
 
-  const rawGestures = analyzeHands(state.mappedHands);
-  const stableGestures = state.stabilizer.update(rawGestures, now);
-  const effectiveGestures = mergePreviewGestures(stableGestures, now);
+  let effectiveGestures = {
+    rain: false,
+    rainOrigins: [],
+    love: false,
+    loveOrigins: [],
+    sakura: false,
+    sakuraHands: [],
+    rock: false,
+    rockHands: [],
+    primaryGesture: null,
+  };
+
+  if (!state.countdownActive) {
+    const rawGestures = analyzeHands(state.mappedHands, state.currentWorldAngle);
+    const stableGestures = state.stabilizer.update(rawGestures, now);
+    effectiveGestures = mergePreviewGestures(stableGestures, now);
+  }
 
   state.effects.update(dt, now, effectiveGestures);
   state.effects.render(state.mappedHands, effectiveGestures, state.showSkeleton);
@@ -271,6 +565,10 @@ function tick(now) {
 async function handleStart() {
   showError("");
   setLoading(true, "Menyiapkan Kamera...");
+
+  // Request audio & iOS motion permissions inside direct user tap
+  await unlockAudioSession();
+  await enableMotionTracking();
 
   try {
     await startCamera(state.facingMode);
@@ -292,12 +590,18 @@ async function handleStart() {
 
     els.setupOverlay.hidden = true;
     els.topHud.hidden = false;
-    els.gestureDock.hidden = false;
+    els.bottomDock.hidden = false;
 
     if (!state.isRunning) {
       state.isRunning = true;
       state.lastFrameTime = performance.now();
       requestAnimationFrame(tick);
+    }
+
+    if (state.timerSeconds > 0) {
+      startCountdown();
+    } else {
+      syncMusicPlayback(true);
     }
   } catch (err) {
     setLoading(false, "Coba Lagi");
@@ -323,7 +627,40 @@ function handleResize() {
   state.effects.resize(width, height);
 }
 
+/* ---------------- Event Wiring ---------------- */
+
 els.startBtn.addEventListener("click", handleStart);
+
+for (const btn of [...els.setupTimerBtns, ...els.hudTimerBtns]) {
+  btn.addEventListener("click", () => {
+    setTimerSeconds(Number(btn.dataset.timer));
+  });
+}
+
+els.runTimerBtn.addEventListener("click", () => {
+  if (!state.isRunning) return;
+  if (state.countdownActive) {
+    cancelCountdown();
+  } else {
+    startCountdown();
+  }
+});
+
+function toggleMusic() {
+  state.musicEnabled = !state.musicEnabled;
+  ensureAudioContext();
+  syncMusicPlayback(false);
+}
+
+els.setupMusicToggle.addEventListener("click", toggleMusic);
+els.toggleMusicBtn.addEventListener("click", toggleMusic);
+
+els.orientationBtn.addEventListener("click", async () => {
+  await enableMotionTracking();
+  const idx = ORIENTATION_MODES.indexOf(state.orientationMode);
+  state.orientationMode = ORIENTATION_MODES[(idx + 1) % ORIENTATION_MODES.length];
+  updateOrientationButtonUI();
+});
 
 els.toggleSkeletonBtn.addEventListener("click", () => {
   state.showSkeleton = !state.showSkeleton;
@@ -341,7 +678,6 @@ els.flipCameraBtn.addEventListener("click", async () => {
     state.stabilizer.reset();
     state.mappedHands = [];
   } catch {
-    // Keep existing stream if device only has one camera
     state.facingMode = prevMode;
   } finally {
     els.flipCameraBtn.disabled = false;
@@ -350,6 +686,7 @@ els.flipCameraBtn.addEventListener("click", async () => {
 
 for (const pill of els.gesturePills) {
   pill.addEventListener("click", () => {
+    if (state.countdownActive) return;
     const key = pill.dataset.gesture;
     const now = performance.now();
     if (state.previewGesture === key && now < state.previewExpiresAt) {

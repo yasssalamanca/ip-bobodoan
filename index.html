@@ -7,9 +7,9 @@
     content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
   />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="theme-color" content="#000000" />
-  <title>Gesture FX</title>
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="theme-color" content="#FFF3F7" />
+  <title>SweetCam</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -33,24 +33,60 @@
     <!-- Fullscreen FX & Hand Skeleton Canvas -->
     <canvas id="fx-canvas" class="fx-canvas"></canvas>
 
-    <!-- Minimal iOS Top HUD -->
+    <!-- Reference Soundtrack Audio -->
+    <audio
+      id="bgm-audio"
+      src="./assets/soundtrack.mp3"
+      preload="auto"
+      loop
+    ></audio>
+
+    <!-- Top Minimal Pastel HUD -->
     <header class="top-hud" id="top-hud" hidden>
       <div class="status-pill" id="status-pill" data-state="ready">
         <span class="status-dot" id="status-dot"></span>
-        <span class="status-text" id="status-text">Ready</span>
+        <span class="status-text" id="status-text">Siap</span>
       </div>
 
       <div class="hud-actions">
         <button
           type="button"
           class="icon-btn is-active"
+          id="toggle-music-btn"
+          aria-label="Musik Referensi"
+          aria-pressed="true"
+          title="Musik"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18V6l10-2v12" />
+            <circle cx="6.5" cy="18" r="2.5" />
+            <circle cx="16.5" cy="16" r="2.5" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn"
+          id="orientation-btn"
+          aria-label="Arah Kamera"
+          title="Orientasi Efek (Auto)"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="3.5" width="12" height="17" rx="2.5" />
+            <path d="M10.5 17.5h3" />
+          </svg>
+          <span class="btn-badge" id="orientation-badge" hidden>90°</span>
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn is-active"
           id="toggle-skeleton-btn"
-          aria-label="Toggle Hand Nodes"
+          aria-label="Garis Sendi"
           aria-pressed="true"
           title="Garis Sendi"
         >
-          <!-- SF-style Nodes / Poly icon -->
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="6" cy="17" r="2.2" />
             <circle cx="12" cy="6.5" r="2.2" />
             <circle cx="18" cy="15.5" r="2.2" />
@@ -67,8 +103,7 @@
           aria-label="Ganti Kamera"
           title="Balik Kamera"
         >
-          <!-- SF-style Flip Camera icon -->
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M20 11a8 8 0 0 0-14.6-4.5" />
             <path d="M4 4.5v3.2h3.2" />
             <path d="M4 13a8 8 0 0 0 14.6 4.5" />
@@ -78,58 +113,124 @@
       </div>
     </header>
 
-    <!-- Minimal Bottom Gesture Indicator Dock -->
-    <nav class="gesture-dock" id="gesture-dock" aria-label="Gesture Effects" hidden>
-      <button type="button" class="gesture-pill" data-gesture="rain">
-        <span class="gesture-emoji" aria-hidden="true">👎</span>
-        <span class="gesture-label">Hujan</span>
-      </button>
-      <button type="button" class="gesture-pill" data-gesture="love">
-        <span class="gesture-emoji" aria-hidden="true">🫶</span>
-        <span class="gesture-label">Love</span>
-      </button>
-      <button type="button" class="gesture-pill" data-gesture="rock">
-        <span class="gesture-emoji" aria-hidden="true">🤘</span>
-        <span class="gesture-label">Electric</span>
-      </button>
-    </nav>
+    <!-- Center Timer Countdown Ring -->
+    <div class="countdown-layer" id="countdown-layer" hidden>
+      <div class="countdown-card" id="countdown-card">
+        <svg class="countdown-ring" viewBox="0 0 120 120" aria-hidden="true">
+          <circle class="ring-track" cx="60" cy="60" r="52" />
+          <circle class="ring-progress" id="ring-progress" cx="60" cy="60" r="52" />
+        </svg>
+        <span class="countdown-number" id="countdown-number">3</span>
+      </div>
+    </div>
 
-    <!-- Clean iOS Onboarding / Permission Sheet -->
-    <section class="setup-overlay" id="setup-overlay">
-      <div class="setup-card">
-        <div class="setup-badge" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14.5 4h-5L7.5 6.5H5a2.5 2.5 0 0 0-2.5 2.5v8.5A2.5 2.5 0 0 0 5 20h14a2.5 2.5 0 0 0 2.5-2.5V9A2.5 2.5 0 0 0 19 6.5h-2.5L14.5 4Z" />
-            <circle cx="12" cy="13" r="3.5" />
-          </svg>
+    <!-- Bottom Floating Dock -->
+    <div class="bottom-dock" id="bottom-dock" hidden>
+      <div class="timer-bar" aria-label="Pengaturan Timer">
+        <div class="timer-segmented" id="hud-timer-group" role="group" aria-label="Durasi Timer">
+          <button type="button" class="seg-btn is-selected" data-timer="0">Off</button>
+          <button type="button" class="seg-btn" data-timer="3">3s</button>
+          <button type="button" class="seg-btn" data-timer="4">4s</button>
+          <button type="button" class="seg-btn" data-timer="5">5s</button>
         </div>
 
-        <h1 class="setup-title">Gesture FX</h1>
+        <button
+          type="button"
+          class="timer-run-btn"
+          id="run-timer-btn"
+          hidden
+          title="Mulai Hitung Mundur"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M8.5 6.4v11.2a.8.8 0 0 0 1.24.67l8.6-5.6a.8.8 0 0 0 0-1.34l-8.6-5.6A.8.8 0 0 0 8.5 6.4Z" />
+          </svg>
+          <span>Mulai</span>
+        </button>
+      </div>
+
+      <nav class="gesture-dock" id="gesture-dock" aria-label="Efek Pose">
+        <button type="button" class="gesture-pill" data-gesture="rain">
+          <span class="gesture-emoji" aria-hidden="true">👎</span>
+          <span class="gesture-label">Hujan</span>
+        </button>
+        <button type="button" class="gesture-pill" data-gesture="love">
+          <span class="gesture-emoji" aria-hidden="true">🫶</span>
+          <span class="gesture-label">Love</span>
+        </button>
+        <button type="button" class="gesture-pill" data-gesture="sakura">
+          <span class="gesture-emoji" aria-hidden="true">✌️</span>
+          <span class="gesture-label">Sakura</span>
+        </button>
+        <button type="button" class="gesture-pill" data-gesture="rock">
+          <span class="gesture-emoji" aria-hidden="true">🤘</span>
+          <span class="gesture-label">Spark</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Warm Pastel Onboarding Sheet -->
+    <section class="setup-overlay" id="setup-overlay">
+      <div class="setup-card">
+        <span class="couple-chip">Couple Mode · 4 Tangan</span>
+
+        <h1 class="setup-title">SweetCam</h1>
         <p class="setup-subtitle">
-          Tracker sendi tangan real-time dengan efek visual langsung di kamera.
+          Bikin pose berdua di kamera dengan musik, timer, dan efek pastel real-time.
         </p>
 
-        <div class="gesture-guide">
-          <div class="guide-row">
-            <span class="guide-icon" aria-hidden="true">👎</span>
-            <div class="guide-meta">
-              <span class="guide-name">Thumbs Down</span>
-              <span class="guide-desc">Awan mendung &amp; hujan</span>
+        <div class="pose-grid" aria-label="Daftar Pose">
+          <div class="pose-tile" data-accent="rain">
+            <span class="pose-emoji" aria-hidden="true">👎</span>
+            <div class="pose-copy">
+              <span class="pose-name">Hujan</span>
+              <span class="pose-hint">Awan &amp; rintik</span>
             </div>
           </div>
-          <div class="guide-row">
-            <span class="guide-icon" aria-hidden="true">🫶</span>
-            <div class="guide-meta">
-              <span class="guide-name">Pose Love</span>
-              <span class="guide-desc">Hati melayang dari tangan</span>
+          <div class="pose-tile" data-accent="love">
+            <span class="pose-emoji" aria-hidden="true">🫶</span>
+            <div class="pose-copy">
+              <span class="pose-name">Love</span>
+              <span class="pose-hint">Hati ngambang</span>
             </div>
           </div>
-          <div class="guide-row">
-            <span class="guide-icon" aria-hidden="true">🤘</span>
-            <div class="guide-meta">
-              <span class="guide-name">Rock Sign</span>
-              <span class="guide-desc">Petir neon &amp; percikan bintang</span>
+          <div class="pose-tile" data-accent="sakura">
+            <span class="pose-emoji" aria-hidden="true">✌️</span>
+            <div class="pose-copy">
+              <span class="pose-name">Sakura</span>
+              <span class="pose-hint">Kelopak bunga</span>
             </div>
+          </div>
+          <div class="pose-tile" data-accent="rock">
+            <span class="pose-emoji" aria-hidden="true">🤘</span>
+            <div class="pose-copy">
+              <span class="pose-name">Spark</span>
+              <span class="pose-hint">Petir &amp; bintang</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="setup-controls">
+          <div class="control-row">
+            <span class="control-label">Timer</span>
+            <div class="timer-segmented setup-seg" id="setup-timer-group" role="group" aria-label="Pilih Timer">
+              <button type="button" class="seg-btn is-selected" data-timer="0">Off</button>
+              <button type="button" class="seg-btn" data-timer="3">3s</button>
+              <button type="button" class="seg-btn" data-timer="4">4s</button>
+              <button type="button" class="seg-btn" data-timer="5">5s</button>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <span class="control-label">Musik Referensi</span>
+            <button
+              type="button"
+              class="switch-pill is-on"
+              id="setup-music-toggle"
+              aria-pressed="true"
+            >
+              <span class="switch-knob"></span>
+              <span class="switch-text" id="setup-music-label">On</span>
+            </button>
           </div>
         </div>
 
@@ -137,7 +238,7 @@
 
         <button type="button" class="primary-btn" id="start-btn">
           <span class="btn-spinner" id="btn-spinner" hidden></span>
-          <span id="start-btn-label">Mulai Kamera</span>
+          <span id="start-btn-label">Buka Kamera</span>
         </button>
       </div>
     </section>

@@ -1,5 +1,5 @@
 /**
- * High-FPS 2D Canvas FX engine & clean iOS-inspired hand skeleton renderer.
+ * Orientation-aware, pastel couple-friendly 2D Canvas FX engine & hand skeleton renderer.
  */
 
 const FALLBACK_CONNECTIONS = [
@@ -14,13 +14,14 @@ const FALLBACK_CONNECTIONS = [
 const FINGERTIP_INDICES = new Set([0, 4, 8, 12, 16, 20]);
 
 const SKELETON_THEMES = {
-  idle: { line: "rgba(100, 210, 255, 0.72)", glow: "rgba(100, 210, 255, 0.22)", accent: "#64D2FF" },
-  rain: { line: "rgba(90, 200, 250, 0.84)", glow: "rgba(90, 200, 250, 0.30)", accent: "#5AC8FA" },
-  love: { line: "rgba(255, 90, 130, 0.86)", glow: "rgba(255, 55, 95, 0.32)", accent: "#FF375F" },
-  rock: { line: "rgba(191, 90, 242, 0.88)", glow: "rgba(191, 90, 242, 0.36)", accent: "#BF5AF2" },
+  idle: { line: "rgba(255, 255, 255, 0.88)", glow: "rgba(255, 190, 212, 0.36)", accent: "#F28BA8" },
+  rain: { line: "rgba(232, 246, 255, 0.90)", glow: "rgba(130, 198, 252, 0.38)", accent: "#7AC2FA" },
+  love: { line: "rgba(255, 240, 246, 0.92)", glow: "rgba(244, 114, 152, 0.44)", accent: "#F2668B" },
+  sakura: { line: "rgba(255, 245, 249, 0.92)", glow: "rgba(247, 154, 182, 0.42)", accent: "#F58CA8" },
+  rock: { line: "rgba(246, 238, 255, 0.92)", glow: "rgba(184, 140, 248, 0.42)", accent: "#B484F5" },
 };
 
-const SPARK_COLORS = ["#64D2FF", "#BF5AF2", "#FFD60A", "#FF375F", "#FFFFFF"];
+const SPARK_COLORS = ["#FFFFFF", "#FFD1E3", "#C79BFF", "#9AD8FF", "#FFE49E"];
 
 function rand(min, max) {
   return min + Math.random() * (max - min);
@@ -72,28 +73,65 @@ export class EffectsEngine {
     this.width = window.innerWidth;
     this.height = window.innerHeight;
     this.dpr = 1;
+    this.worldAngle = 0;
+    this.spanW = this.width;
+    this.spanH = this.height;
 
     // Effect intensities (0..1)
     this.rainLevel = 0;
     this.loveLevel = 0;
+    this.sakuraLevel = 0;
     this.rockLevel = 0;
 
-    // Particle pools
+    // Particle pools (all stored in gravity-aligned FX world space centered at 0,0)
     this.raindrops = [];
     this.splashes = [];
     this.clouds = [];
     this.hearts = [];
+    this.petals = [];
     this.sparks = [];
     this.bolts = [];
 
     // Timers
     this.wasLoveActive = false;
     this.loveSpawnAcc = 0;
+    this.sakuraSparkAcc = 0;
     this.rockSparkAcc = 0;
     this.lastBoltRefresh = 0;
     this.elapsed = 0;
 
     this.resize(this.width, this.height);
+  }
+
+  _updateSpans() {
+    const c = Math.abs(Math.cos(this.worldAngle));
+    const s = Math.abs(Math.sin(this.worldAngle));
+    this.spanW = this.width * c + this.height * s + 40;
+    this.spanH = this.width * s + this.height * c + 40;
+  }
+
+  setWorldAngle(angle) {
+    if (Math.abs(angle - this.worldAngle) < 0.002) return;
+    this.worldAngle = angle;
+    const prevSpanW = this.spanW;
+    const prevSpanH = this.spanH;
+    this._updateSpans();
+
+    // Gently reposition cloud anchors if orientation span changed noticeably
+    if (Math.abs(this.spanW - prevSpanW) > 60 || Math.abs(this.spanH - prevSpanH) > 60) {
+      this._initClouds();
+    }
+  }
+
+  screenToWorld(sx, sy) {
+    const dx = sx - this.width * 0.5;
+    const dy = sy - this.height * 0.5;
+    const c = Math.cos(this.worldAngle);
+    const s = Math.sin(this.worldAngle);
+    return {
+      x: dx * c + dy * s,
+      y: -dx * s + dy * c,
+    };
   }
 
   resize(width, height) {
@@ -105,154 +143,194 @@ export class EffectsEngine {
     this.canvas.height = Math.round(this.height * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
-    this._initRainScene();
+    this._updateSpans();
+    this._initClouds();
+    this._initRaindrops();
+    this._initPetals();
   }
 
-  _initRainScene() {
-    // Cloud puffs across the top of the screen
+  _initClouds() {
     this.clouds = [];
-    const puffCount = Math.max(10, Math.ceil(this.width / 44));
+    const puffCount = Math.max(11, Math.ceil(this.spanW / 46));
+    const halfW = this.spanW * 0.5;
     for (let i = 0; i < puffCount; i++) {
       const t = i / Math.max(1, puffCount - 1);
-      const baseX = t * (this.width + 120) - 60;
-      const radius = rand(52, 92);
+      const baseX = lerp(-halfW - 50, halfW + 50, t);
       this.clouds.push({
         baseX,
         x: baseX,
-        y: rand(12, 58),
-        radius,
-        driftAmp: rand(10, 26),
+        yOffset: rand(14, 58),
+        radius: rand(52, 90),
+        driftAmp: rand(10, 24),
         driftSpeed: rand(0.35, 0.7),
         phase: rand(0, Math.PI * 2),
-        shade: rand(0.84, 1.0),
-      });
-    }
-
-    // Raindrops distributed across screen
-    const dropCount = clamp(Math.round((this.width * this.height) / 3600), 110, 220);
-    this.raindrops = [];
-    for (let i = 0; i < dropCount; i++) {
-      const layer = Math.random(); // 0 = far, 1 = near
-      this.raindrops.push({
-        x: rand(-40, this.width + 40),
-        y: rand(0, this.height),
-        len: lerp(14, 34, layer),
-        speed: lerp(620, 1220, layer),
-        wind: lerp(-28, -56, layer),
-        alpha: lerp(0.22, 0.62, layer),
-        width: lerp(0.9, 1.85, layer),
+        shade: rand(0.88, 1.0),
       });
     }
   }
 
-  _spawnHeart(x, y, burst = false) {
-    if (this.hearts.length >= 95) {
+  _initRaindrops() {
+    const dropCount = clamp(Math.round((this.spanW * this.spanH) / 3400), 115, 230);
+    const halfW = this.spanW * 0.5;
+    const halfH = this.spanH * 0.5;
+    this.raindrops = [];
+    for (let i = 0; i < dropCount; i++) {
+      const layer = Math.random();
+      this.raindrops.push({
+        x: rand(-halfW - 30, halfW + 30),
+        y: rand(-halfH, halfH),
+        len: lerp(14, 34, layer),
+        speed: lerp(620, 1200, layer),
+        wind: lerp(-24, -52, layer),
+        alpha: lerp(0.24, 0.64, layer),
+        width: lerp(0.95, 1.85, layer),
+      });
+    }
+  }
+
+  _initPetals() {
+    const petalCount = clamp(Math.round((this.spanW * this.spanH) / 14000), 34, 68);
+    const halfW = this.spanW * 0.5;
+    const halfH = this.spanH * 0.5;
+    this.petals = [];
+    for (let i = 0; i < petalCount; i++) {
+      this.petals.push({
+        x: rand(-halfW, halfW),
+        y: rand(-halfH - 40, halfH),
+        size: rand(7, 14),
+        speedY: rand(78, 155),
+        swayAmp: rand(26, 58),
+        swayFreq: rand(1.3, 2.5),
+        phase: rand(0, Math.PI * 2),
+        rot: rand(0, Math.PI * 2),
+        rotSpeed: rand(-2.2, 2.2),
+        flipPhase: rand(0, Math.PI * 2),
+        flipSpeed: rand(2.2, 4.2),
+        variant: Math.random(),
+      });
+    }
+  }
+
+  _spawnHeart(fx, fy, burst = false) {
+    if (this.hearts.length >= 100) {
       this.hearts.shift();
     }
-    const speedBoost = burst ? rand(1.15, 1.6) : 1;
+    const speedBoost = burst ? rand(1.15, 1.55) : 1;
     this.hearts.push({
-      x: x + rand(-18, 18),
-      y: y + rand(-10, 10),
-      vx: rand(-52, 52) * speedBoost,
-      vy: rand(-155, -95) * speedBoost,
-      size: rand(13, 27),
+      x: fx + rand(-18, 18),
+      y: fy + rand(-10, 10),
+      vx: rand(-54, 54) * speedBoost,
+      vy: rand(-160, -98) * speedBoost,
+      size: rand(13, 26),
       alpha: 1,
       age: 0,
       maxAge: rand(2.1, 3.1),
-      swayAmp: rand(14, 34),
-      swayFreq: rand(2.0, 3.6),
+      swayAmp: rand(14, 32),
+      swayFreq: rand(2.0, 3.5),
       phase: rand(0, Math.PI * 2),
       tilt: rand(-0.22, 0.22),
-      hueShift: rand(-10, 12),
+      tone: Math.random(),
     });
   }
 
-  _spawnSpark(x, y, isStar = false) {
-    if (this.sparks.length >= 120) {
+  _spawnSpark(fx, fy, options = {}) {
+    if (this.sparks.length >= 130) {
       this.sparks.shift();
     }
-    const angle = rand(-Math.PI * 0.95, -Math.PI * 0.05) + rand(-0.5, 0.5);
-    const speed = isStar ? rand(65, 170) : rand(90, 250);
+    const {
+      isStar = false,
+      color = SPARK_COLORS[Math.floor(Math.random() * SPARK_COLORS.length)],
+      gravity = 85,
+      speedMin = 65,
+      speedMax = 210,
+      sizeMin = 2.0,
+      sizeMax = 8.0,
+    } = options;
+
+    const angle = rand(-Math.PI * 0.95, -Math.PI * 0.05) + rand(-0.55, 0.55);
+    const speed = rand(speedMin, speedMax);
     this.sparks.push({
-      x,
-      y,
+      x: fx,
+      y: fy,
       vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed - rand(20, 60),
-      size: isStar ? rand(4.5, 9) : rand(1.8, 3.6),
+      vy: Math.sin(angle) * speed - rand(18, 55),
+      gravity,
+      size: rand(sizeMin, sizeMax),
       age: 0,
-      maxAge: rand(0.45, 0.95),
-      color: SPARK_COLORS[Math.floor(Math.random() * SPARK_COLORS.length)],
+      maxAge: rand(0.48, 0.95),
+      color,
       isStar,
       rotation: rand(0, Math.PI),
-      spin: rand(-5, 5),
+      spin: rand(-4.5, 4.5),
     });
   }
 
-  _rebuildLightningBolts(rockHands) {
+  _rebuildLightningBolts(worldRockHands) {
     this.bolts = [];
-    if (!rockHands || rockHands.length === 0) return;
+    if (!worldRockHands || worldRockHands.length === 0) return;
 
-    for (const hand of rockHands) {
+    for (const hand of worldRockHands) {
       const { indexTip, pinkyTip, palmSize } = hand;
-      // Arc between index and pinky horns
       this.bolts.push({
         pts: buildLightningPoints(
           indexTip.x,
           indexTip.y,
           pinkyTip.x,
           pinkyTip.y,
-          Math.max(22, palmSize * 0.26),
+          Math.max(20, palmSize * 0.25),
           3
         ),
         width: 2.0,
-        color: "#8BE9FD",
-        glow: "#BF5AF2",
+        color: "#FFFFFF",
+        glow: "#C28CFF",
       });
 
-      // Short crackling corona bolts radiating from each horn tip
       for (const tip of [indexTip, pinkyTip]) {
-        const forks = 2;
-        for (let f = 0; f < forks; f++) {
+        for (let f = 0; f < 2; f++) {
           const ang = -Math.PI * 0.5 + rand(-1.05, 1.05);
-          const len = rand(palmSize * 0.35, palmSize * 0.78);
+          const len = rand(palmSize * 0.34, palmSize * 0.74);
           const ex = tip.x + Math.cos(ang) * len;
           const ey = tip.y + Math.sin(ang) * len;
           this.bolts.push({
             pts: buildLightningPoints(tip.x, tip.y, ex, ey, len * 0.28, 3),
             width: 1.5,
             color: "#FFFFFF",
-            glow: "#64D2FF",
+            glow: f === 0 ? "#FF8CB8" : "#87D2FF",
           });
         }
       }
     }
 
-    // Two hands doing rock sign -> lightning bridge between them!
-    if (rockHands.length >= 2) {
-      const a = rockHands[0];
-      const b = rockHands[1];
-      const p1 = a.indexTip;
-      const p2 = b.indexTip;
-      const d = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-      this.bolts.push({
-        pts: buildLightningPoints(
-          p1.x,
-          p1.y,
-          p2.x,
-          p2.y,
-          clamp(d * 0.18, 22, 72),
-          4
-        ),
-        width: 2.4,
-        color: "#FFFFFF",
-        glow: "#BF5AF2",
-      });
+    // Bridge lightning across 2..4 hands doing Rock sign (couple synergy!)
+    if (worldRockHands.length >= 2) {
+      const sorted = [...worldRockHands].sort((a, b) => a.indexTip.x - b.indexTip.x);
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const p1 = sorted[i].indexTip;
+        const p2 = sorted[i + 1].indexTip;
+        const d = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        this.bolts.push({
+          pts: buildLightningPoints(
+            p1.x,
+            p1.y,
+            p2.x,
+            p2.y,
+            clamp(d * 0.18, 22, 68),
+            4
+          ),
+          width: 2.3,
+          color: "#FFFFFF",
+          glow: "#F27BA5",
+        });
+      }
     }
   }
 
   update(dt, now, gestures) {
     const safeDt = Math.min(dt, 0.05);
     this.elapsed += safeDt;
+
+    const halfW = this.spanW * 0.5;
+    const halfH = this.spanH * 0.5;
 
     // Smooth intensity transitions
     this.rainLevel = clamp(
@@ -265,13 +343,18 @@ export class EffectsEngine {
       0,
       1
     );
+    this.sakuraLevel = clamp(
+      this.sakuraLevel + (gestures.sakura ? safeDt * 3.6 : -safeDt * 1.35),
+      0,
+      1
+    );
     this.rockLevel = clamp(
       this.rockLevel + (gestures.rock ? safeDt * 4.8 : -safeDt * 2.2),
       0,
       1
     );
 
-    // Update rain drops & clouds
+    // Rain clouds & falling raindrops in gravity-aligned FX world space
     if (this.rainLevel > 0.01) {
       for (const cloud of this.clouds) {
         cloud.x =
@@ -282,20 +365,20 @@ export class EffectsEngine {
       for (const drop of this.raindrops) {
         drop.x += drop.wind * safeDt;
         drop.y += drop.speed * safeDt;
-        if (drop.y > this.height + drop.len) {
-          if (Math.random() < 0.28 && this.splashes.length < 40) {
+        if (drop.y > halfH + drop.len) {
+          if (Math.random() < 0.28 && this.splashes.length < 44) {
             this.splashes.push({
-              x: clamp(drop.x, 12, this.width - 12),
-              y: this.height - rand(6, 18),
+              x: clamp(drop.x, -halfW + 12, halfW - 12),
+              y: halfH - rand(10, 24),
               r: rand(1.5, 3),
               maxR: rand(8, 16),
-              alpha: 0.45,
+              alpha: 0.48,
             });
           }
-          drop.y = rand(-40, 28);
-          drop.x = rand(-30, this.width + 50);
+          drop.y = -halfH + rand(-30, 32);
+          drop.x = rand(-halfW - 20, halfW + 40);
         }
-        if (drop.x < -60) drop.x = this.width + 40;
+        if (drop.x < -halfW - 40) drop.x = halfW + 25;
       }
     }
 
@@ -308,41 +391,39 @@ export class EffectsEngine {
       }
     }
 
-    // Spawn floating hearts from hand origin(s)
+    // Floating Love hearts in world space
     if (gestures.love) {
-      const origins =
+      const worldOrigins =
         gestures.loveOrigins && gestures.loveOrigins.length
-          ? gestures.loveOrigins
-          : [{ origin: { x: this.width * 0.5, y: this.height * 0.56 } }];
+          ? gestures.loveOrigins.map((item) => this.screenToWorld(item.origin.x, item.origin.y))
+          : [{ x: 0, y: halfH * 0.14 }];
 
       if (!this.wasLoveActive) {
-        for (const item of origins) {
+        for (const origin of worldOrigins) {
           for (let k = 0; k < 6; k++) {
-            this._spawnHeart(item.origin.x, item.origin.y, true);
+            this._spawnHeart(origin.x, origin.y, true);
           }
         }
       }
 
-      this.loveSpawnAcc += safeDt * 16;
+      this.loveSpawnAcc += safeDt * 17;
       while (this.loveSpawnAcc >= 1) {
         this.loveSpawnAcc -= 1;
-        const target = origins[Math.floor(Math.random() * origins.length)];
-        this._spawnHeart(target.origin.x, target.origin.y, false);
+        const target = worldOrigins[Math.floor(Math.random() * worldOrigins.length)];
+        this._spawnHeart(target.x, target.y, false);
       }
     } else {
       this.loveSpawnAcc = 0;
     }
     this.wasLoveActive = gestures.love;
 
-    // Update hearts (floating upward with gentle sway)
     for (let i = this.hearts.length - 1; i >= 0; i--) {
       const h = this.hearts[i];
       h.age += safeDt;
-      if (h.age >= h.maxAge || h.y < -60) {
+      if (h.age >= h.maxAge || h.y < -halfH - 55) {
         this.hearts.splice(i, 1);
         continue;
       }
-      // Dampen initial burst horizontal spread into smooth float
       h.vx *= Math.pow(0.18, safeDt);
       h.vy = lerp(h.vy, -135, safeDt * 1.6);
       const sway = Math.sin(h.age * h.swayFreq + h.phase) * h.swayAmp;
@@ -353,31 +434,85 @@ export class EffectsEngine {
       h.alpha = fadeProgress > 0.65 ? clamp(1 - (fadeProgress - 0.65) / 0.35, 0, 1) : 1;
     }
 
-    // Rock electric arcs & sparks
-    if (gestures.rock) {
-      const rockHands =
-        gestures.rockHands && gestures.rockHands.length
-          ? gestures.rockHands
+    // Sakura petals & fingertip sparkles (✌️)
+    if (this.sakuraLevel > 0.01) {
+      for (const p of this.petals) {
+        p.y += p.speedY * safeDt;
+        p.x += Math.sin(this.elapsed * p.swayFreq + p.phase) * p.swayAmp * safeDt;
+        p.rot += p.rotSpeed * safeDt;
+        p.flipPhase += p.flipSpeed * safeDt;
+        if (p.y > halfH + 30) {
+          p.y = -halfH - rand(12, 48);
+          p.x = rand(-halfW, halfW);
+        }
+        if (p.x < -halfW - 25) p.x = halfW + 20;
+        if (p.x > halfW + 25) p.x = -halfW - 20;
+      }
+    }
+
+    if (gestures.sakura) {
+      const sakuraHands =
+        gestures.sakuraHands && gestures.sakuraHands.length
+          ? gestures.sakuraHands.map((hand) => ({
+              indexTip: this.screenToWorld(hand.indexTip.x, hand.indexTip.y),
+              middleTip: this.screenToWorld(hand.middleTip.x, hand.middleTip.y),
+            }))
           : [
               {
-                indexTip: { x: this.width * 0.42, y: this.height * 0.46 },
-                pinkyTip: { x: this.width * 0.58, y: this.height * 0.48 },
-                palmCenter: { x: this.width * 0.5, y: this.height * 0.58 },
-                palmSize: 110,
+                indexTip: { x: -24, y: 0 },
+                middleTip: { x: 24, y: 0 },
+              },
+            ];
+
+      this.sakuraSparkAcc += safeDt * 18;
+      while (this.sakuraSparkAcc >= 1) {
+        this.sakuraSparkAcc -= 1;
+        const h = sakuraHands[Math.floor(Math.random() * sakuraHands.length)];
+        const tip = Math.random() < 0.5 ? h.indexTip : h.middleTip;
+        this._spawnSpark(tip.x + rand(-8, 8), tip.y + rand(-8, 8), {
+          isStar: true,
+          color: Math.random() < 0.55 ? "#FFFFFF" : "#FFACC7",
+          gravity: -25,
+          speedMin: 25,
+          speedMax: 80,
+          sizeMin: 4,
+          sizeMax: 8.5,
+        });
+      }
+    } else {
+      this.sakuraSparkAcc = 0;
+    }
+
+    // Rock electric arcs & pastel neon sparks (🤘)
+    if (gestures.rock) {
+      const worldRockHands =
+        gestures.rockHands && gestures.rockHands.length
+          ? gestures.rockHands.map((hand) => ({
+              indexTip: this.screenToWorld(hand.indexTip.x, hand.indexTip.y),
+              pinkyTip: this.screenToWorld(hand.pinkyTip.x, hand.pinkyTip.y),
+              palmSize: hand.palmSize,
+            }))
+          : [
+              {
+                indexTip: { x: -45, y: -15 },
+                pinkyTip: { x: 45, y: -10 },
+                palmSize: 105,
               },
             ];
 
       if (now - this.lastBoltRefresh > 48) {
         this.lastBoltRefresh = now;
-        this._rebuildLightningBolts(rockHands);
+        this._rebuildLightningBolts(worldRockHands);
       }
 
-      this.rockSparkAcc += safeDt * 38;
+      this.rockSparkAcc += safeDt * 34;
       while (this.rockSparkAcc >= 1) {
         this.rockSparkAcc -= 1;
-        const hand = rockHands[Math.floor(Math.random() * rockHands.length)];
+        const hand = worldRockHands[Math.floor(Math.random() * worldRockHands.length)];
         const tip = Math.random() < 0.5 ? hand.indexTip : hand.pinkyTip;
-        this._spawnSpark(tip.x + rand(-4, 4), tip.y + rand(-4, 4), Math.random() < 0.42);
+        this._spawnSpark(tip.x + rand(-4, 4), tip.y + rand(-4, 4), {
+          isStar: Math.random() < 0.45,
+        });
       }
     } else {
       this.rockSparkAcc = 0;
@@ -394,7 +529,7 @@ export class EffectsEngine {
         continue;
       }
       sp.vx *= Math.pow(0.25, safeDt);
-      sp.vy += 90 * safeDt; // subtle gravity / arc
+      sp.vy += sp.gravity * safeDt;
       sp.x += sp.vx * safeDt;
       sp.y += sp.vy * safeDt;
       sp.rotation += sp.spin * safeDt;
@@ -405,10 +540,10 @@ export class EffectsEngine {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // 1. Atmospheric camera tints (under skeleton & particles)
+    // 1. Subtle screen-wide pastel mood tints
     this._drawAtmosphericOverlays(ctx);
 
-    // 2. Hand Poly / Skeleton overlay
+    // 2. Hand Poly / Skeleton overlay directly on screen-space finger landmarks
     if (showSkeleton && hands && hands.length > 0) {
       const themeKey = gestures.primaryGesture || "idle";
       const theme = SKELETON_THEMES[themeKey] || SKELETON_THEMES.idle;
@@ -417,25 +552,38 @@ export class EffectsEngine {
       }
     }
 
-    // 3. Rain clouds & rain streaks
+    // 3. All gravity-aligned effects rotated to follow camera/phone orientation!
+    ctx.save();
+    ctx.translate(this.width * 0.5, this.height * 0.5);
+    ctx.rotate(this.worldAngle);
+
     if (this.rainLevel > 0.01) {
       this._drawRain(ctx);
     }
 
-    // 4. Electric lightning & neon sparks
-    if (this.rockLevel > 0.01 || this.sparks.length > 0) {
-      this._drawRockFX(ctx, gestures);
+    if (this.sakuraLevel > 0.01) {
+      this._drawSakuraPetals(ctx);
     }
 
-    // 5. Floating glossy hearts
+    if (this.rockLevel > 0.01 || this.sparks.length > 0) {
+      this._drawRockAndSparks(ctx, gestures);
+    }
+
     if (this.hearts.length > 0) {
       this._drawHearts(ctx);
     }
+
+    ctx.restore();
   }
 
   _drawAtmosphericOverlays(ctx) {
     if (this.rainLevel > 0.01) {
-      ctx.fillStyle = `rgba(14, 28, 48, ${(0.28 * this.rainLevel).toFixed(3)})`;
+      ctx.fillStyle = `rgba(38, 66, 98, ${(0.24 * this.rainLevel).toFixed(3)})`;
+      ctx.fillRect(0, 0, this.width, this.height);
+    }
+
+    if (this.sakuraLevel > 0.01) {
+      ctx.fillStyle = `rgba(255, 206, 224, ${(0.12 * this.sakuraLevel).toFixed(3)})`;
       ctx.fillRect(0, 0, this.width, this.height);
     }
 
@@ -444,8 +592,8 @@ export class EffectsEngine {
       const cy = this.height * 0.5;
       const r = Math.hypot(cx, cy);
       const grad = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, r);
-      grad.addColorStop(0, "rgba(24, 10, 48, 0.04)");
-      grad.addColorStop(1, `rgba(10, 4, 24, ${(0.38 * this.rockLevel).toFixed(3)})`);
+      grad.addColorStop(0, "rgba(44, 18, 64, 0.04)");
+      grad.addColorStop(1, `rgba(24, 10, 42, ${(0.34 * this.rockLevel).toFixed(3)})`);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, this.width, this.height);
     }
@@ -456,7 +604,6 @@ export class EffectsEngine {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Soft outer glow pass
     ctx.strokeStyle = theme.glow;
     ctx.lineWidth = 5;
     ctx.beginPath();
@@ -469,9 +616,8 @@ export class EffectsEngine {
     }
     ctx.stroke();
 
-    // Crisp vector bone lines
     ctx.strokeStyle = theme.line;
-    ctx.lineWidth = 1.75;
+    ctx.lineWidth = 1.7;
     ctx.beginPath();
     for (const { start, end } of this.connections) {
       const a = pts[start];
@@ -482,16 +628,15 @@ export class EffectsEngine {
     }
     ctx.stroke();
 
-    // Joint nodes
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
       const isMajor = FINGERTIP_INDICES.has(i);
-      const radius = isMajor ? 4.4 : 2.6;
+      const radius = isMajor ? 4.2 : 2.5;
 
       if (isMajor) {
         ctx.fillStyle = theme.glow;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, radius + 3.5, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, radius + 3.4, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -501,7 +646,7 @@ export class EffectsEngine {
       ctx.fill();
 
       ctx.strokeStyle = theme.accent;
-      ctx.lineWidth = isMajor ? 1.5 : 1.1;
+      ctx.lineWidth = isMajor ? 1.5 : 1.05;
       ctx.stroke();
     }
 
@@ -510,8 +655,8 @@ export class EffectsEngine {
 
   _drawRain(ctx) {
     ctx.save();
+    const halfH = this.spanH * 0.5;
 
-    // Rain streaks
     ctx.lineCap = "round";
     for (const drop of this.raindrops) {
       const alpha = drop.alpha * this.rainLevel;
@@ -521,8 +666,8 @@ export class EffectsEngine {
       const tailY = drop.y - drop.len;
 
       const grad = ctx.createLinearGradient(tailX, tailY, drop.x, drop.y);
-      grad.addColorStop(0, "rgba(210, 234, 255, 0)");
-      grad.addColorStop(1, `rgba(224, 240, 255, ${alpha.toFixed(3)})`);
+      grad.addColorStop(0, "rgba(220, 240, 255, 0)");
+      grad.addColorStop(1, `rgba(235, 246, 255, ${alpha.toFixed(3)})`);
 
       ctx.strokeStyle = grad;
       ctx.lineWidth = drop.width;
@@ -532,36 +677,70 @@ export class EffectsEngine {
       ctx.stroke();
     }
 
-    // Bottom mist splashes
     for (const s of this.splashes) {
-      ctx.strokeStyle = `rgba(210, 236, 255, ${(s.alpha * this.rainLevel).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(225, 244, 255, ${(s.alpha * this.rainLevel).toFixed(3)})`;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.ellipse(s.x, s.y, s.r, s.r * 0.36, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Soft layered storm clouds across top
-    ctx.globalAlpha = this.rainLevel * 0.92;
+    // Soft pastel cloud puffs anchored along the physical top edge (-halfH)
+    ctx.globalAlpha = this.rainLevel * 0.94;
     for (const cloud of this.clouds) {
+      const cy = -halfH + cloud.yOffset;
       const grad = ctx.createRadialGradient(
         cloud.x,
-        cloud.y - cloud.radius * 0.22,
+        cy - cloud.radius * 0.2,
         cloud.radius * 0.12,
         cloud.x,
-        cloud.y,
+        cy,
         cloud.radius
       );
-      const topTone = Math.round(230 * cloud.shade);
-      const midTone = Math.round(176 * cloud.shade);
-      grad.addColorStop(0, `rgba(${topTone}, ${topTone + 4}, ${Math.min(255, topTone + 10)}, 0.88)`);
-      grad.addColorStop(0.55, `rgba(${midTone}, ${midTone + 6}, ${midTone + 14}, 0.62)`);
-      grad.addColorStop(1, "rgba(120, 130, 145, 0)");
+      const topTone = Math.round(244 * cloud.shade);
+      const midTone = Math.round(202 * cloud.shade);
+      grad.addColorStop(0, `rgba(${topTone}, ${Math.min(255, topTone + 3)}, 255, 0.9)`);
+      grad.addColorStop(0.55, `rgba(${midTone}, ${midTone + 6}, ${midTone + 16}, 0.6)`);
+      grad.addColorStop(1, "rgba(160, 175, 195, 0)");
 
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(cloud.x, cloud.y, cloud.radius, 0, Math.PI * 2);
+      ctx.arc(cloud.x, cy, cloud.radius, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  _drawSakuraPetals(ctx) {
+    ctx.save();
+    ctx.globalAlpha = this.sakuraLevel * 0.92;
+
+    for (const p of this.petals) {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      const flip = 0.45 + 0.55 * Math.abs(Math.cos(p.flipPhase));
+      ctx.scale(1, flip);
+
+      const r = p.size;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.85);
+      ctx.bezierCurveTo(r * 0.9, -r * 0.35, r * 0.75, r * 0.85, 0, r * 0.95);
+      ctx.bezierCurveTo(-r * 0.75, r * 0.85, -r * 0.9, -r * 0.35, 0, -r * 0.85);
+      ctx.closePath();
+
+      const grad = ctx.createLinearGradient(0, -r, 0, r);
+      if (p.variant < 0.45) {
+        grad.addColorStop(0, "#FFFFFF");
+        grad.addColorStop(1, "#FFBAD1");
+      } else {
+        grad.addColorStop(0, "#FFE5EE");
+        grad.addColorStop(1, "#F78CAE");
+      }
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.restore();
     }
 
     ctx.restore();
@@ -571,7 +750,6 @@ export class EffectsEngine {
     ctx.save();
     for (const h of this.hearts) {
       const pop = clamp(h.age / 0.22, 0, 1);
-      // Slight overshoot ease for Apple-like spring pop
       const scale = pop < 1 ? 0.25 + 0.75 * (1 - Math.pow(1 - pop, 3)) : 1;
       const wobble = Math.sin(h.age * 3.2 + h.phase) * 0.1;
 
@@ -582,16 +760,14 @@ export class EffectsEngine {
       ctx.globalAlpha = h.alpha;
 
       const s = h.size;
-      // Soft rose glow behind heart
       const glow = ctx.createRadialGradient(0, -s * 0.1, s * 0.1, 0, 0, s * 1.45);
-      glow.addColorStop(0, "rgba(255, 55, 95, 0.35)");
-      glow.addColorStop(1, "rgba(255, 55, 95, 0)");
+      glow.addColorStop(0, "rgba(255, 118, 156, 0.36)");
+      glow.addColorStop(1, "rgba(255, 118, 156, 0)");
       ctx.fillStyle = glow;
       ctx.beginPath();
       ctx.arc(0, 0, s * 1.45, 0, Math.PI * 2);
       ctx.fill();
 
-      // Smooth heart path centered around (0, 0)
       ctx.beginPath();
       ctx.moveTo(0, s * 0.42);
       ctx.bezierCurveTo(-s * 0.95, -s * 0.18, -s * 0.88, -s * 0.95, 0, -s * 0.42);
@@ -599,14 +775,19 @@ export class EffectsEngine {
       ctx.closePath();
 
       const grad = ctx.createRadialGradient(-s * 0.24, -s * 0.35, s * 0.08, 0, 0, s * 1.05);
-      grad.addColorStop(0, "#FF85A1");
-      grad.addColorStop(0.45, "#FF2D55");
-      grad.addColorStop(1, "#B5002B");
+      if (h.tone < 0.5) {
+        grad.addColorStop(0, "#FFC2D4");
+        grad.addColorStop(0.45, "#FF5D8F");
+        grad.addColorStop(1, "#D6285E");
+      } else {
+        grad.addColorStop(0, "#FFA6C1");
+        grad.addColorStop(0.45, "#FF386B");
+        grad.addColorStop(1, "#C21448");
+      }
       ctx.fillStyle = grad;
       ctx.fill();
 
-      // Glossy top-left specular highlight
-      ctx.fillStyle = "rgba(255, 255, 255, 0.38)";
+      ctx.fillStyle = "rgba(255, 255, 255, 0.44)";
       ctx.beginPath();
       ctx.ellipse(-s * 0.28, -s * 0.36, s * 0.16, s * 0.09, -0.55, 0, Math.PI * 2);
       ctx.fill();
@@ -616,30 +797,32 @@ export class EffectsEngine {
     ctx.restore();
   }
 
-  _drawRockFX(ctx, gestures) {
+  _drawRockAndSparks(ctx, gestures) {
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
 
-    // Fingertip glowing energy orbs while active
     if (gestures.rock && this.rockLevel > 0.05) {
-      const rockHands =
+      const worldRockHands =
         gestures.rockHands && gestures.rockHands.length
-          ? gestures.rockHands
+          ? gestures.rockHands.map((hand) => ({
+              indexTip: this.screenToWorld(hand.indexTip.x, hand.indexTip.y),
+              pinkyTip: this.screenToWorld(hand.pinkyTip.x, hand.pinkyTip.y),
+            }))
           : [
               {
-                indexTip: { x: this.width * 0.42, y: this.height * 0.46 },
-                pinkyTip: { x: this.width * 0.58, y: this.height * 0.48 },
+                indexTip: { x: -45, y: -15 },
+                pinkyTip: { x: 45, y: -10 },
               },
             ];
 
-      for (const hand of rockHands) {
+      for (const hand of worldRockHands) {
         for (const tip of [hand.indexTip, hand.pinkyTip]) {
-          const orbR = 32;
+          const orbR = 30;
           const grad = ctx.createRadialGradient(tip.x, tip.y, 1, tip.x, tip.y, orbR);
           grad.addColorStop(0, `rgba(255, 255, 255, ${(0.9 * this.rockLevel).toFixed(3)})`);
-          grad.addColorStop(0.3, `rgba(100, 210, 255, ${(0.65 * this.rockLevel).toFixed(3)})`);
-          grad.addColorStop(0.7, `rgba(191, 90, 242, ${(0.3 * this.rockLevel).toFixed(3)})`);
-          grad.addColorStop(1, "rgba(191, 90, 242, 0)");
+          grad.addColorStop(0.32, `rgba(255, 166, 206, ${(0.64 * this.rockLevel).toFixed(3)})`);
+          grad.addColorStop(0.72, `rgba(186, 134, 255, ${(0.32 * this.rockLevel).toFixed(3)})`);
+          grad.addColorStop(1, "rgba(186, 134, 255, 0)");
           ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.arc(tip.x, tip.y, orbR, 0, Math.PI * 2);
@@ -648,7 +831,6 @@ export class EffectsEngine {
       }
     }
 
-    // Lightning bolts
     if (this.rockLevel > 0.05 && this.bolts.length > 0) {
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -662,13 +844,11 @@ export class EffectsEngine {
           ctx.lineTo(bolt.pts[i].x, bolt.pts[i].y);
         }
 
-        // Outer neon aura stroke
-        ctx.globalAlpha = 0.55 * this.rockLevel;
+        ctx.globalAlpha = 0.56 * this.rockLevel;
         ctx.strokeStyle = bolt.glow;
         ctx.lineWidth = bolt.width * 3.4;
         ctx.stroke();
 
-        // Inner crisp white/cyan lightning core
         ctx.globalAlpha = 0.96 * this.rockLevel;
         ctx.strokeStyle = bolt.color;
         ctx.lineWidth = bolt.width;
@@ -676,7 +856,6 @@ export class EffectsEngine {
       }
     }
 
-    // Neon stars & sparks
     for (const sp of this.sparks) {
       const life = 1 - sp.age / sp.maxAge;
       ctx.globalAlpha = clamp(life, 0, 1);

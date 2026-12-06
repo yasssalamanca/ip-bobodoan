@@ -1,6 +1,6 @@
 /**
- * Geometric hand gesture detection on MediaPipe 21-point hand landmarks.
- * Expects aspect-ratio-correct screen coordinates ({ x, y, z }).
+ * Orientation-aware geometric hand gesture detection (supports up to 4 hands).
+ * Expects aspect-ratio-correct screen coordinates ({ x, y, z }) and worldAngle (radians).
  */
 
 function dist(a, b) {
@@ -9,6 +9,10 @@ function dist(a, b) {
 
 function midpoint(a, b) {
   return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+}
+
+function dot(ax, ay, bx, by) {
+  return ax * bx + ay * by;
 }
 
 function cosAngle(a, b, c) {
@@ -20,6 +24,16 @@ function cosAngle(a, b, c) {
   const len2 = Math.hypot(v2x, v2y);
   if (len1 < 1e-4 || len2 < 1e-4) return 0;
   return (v1x * v2x + v1y * v2y) / (len1 * len2);
+}
+
+function getGravityAxes(worldAngle = 0) {
+  // Matches canvas ctx.rotate(worldAngle): local (0, 1) -> (-sin, cos)
+  const sin = Math.sin(worldAngle);
+  const cos = Math.cos(worldAngle);
+  return {
+    down: { x: -sin, y: cos },
+    up: { x: sin, y: -cos },
+  };
 }
 
 function getPalmMetrics(pts) {
@@ -65,7 +79,7 @@ function isFingerCurled(pts, mcp, pip, tip, palm, center) {
   );
 }
 
-function isThumbsDown(pts) {
+function isThumbsDown(pts, down) {
   const { center, palm } = getPalmMetrics(pts);
 
   const indexCurled = isFingerCurled(pts, 5, 6, 8, palm, center);
@@ -73,11 +87,9 @@ function isThumbsDown(pts) {
   const ringCurled = isFingerCurled(pts, 13, 14, 16, palm, center);
   const pinkyCurled = isFingerCurled(pts, 17, 18, 20, palm, center);
 
-  // Require main fingers tucked in (tolerate slight pinky slack)
   if (!indexCurled || !middleCurled || !ringCurled) return false;
   if (!pinkyCurled && isFingerExtended(pts, 17, 18, 20, palm)) return false;
 
-  // Require fingers tucked near palm (avoids false match with open curved C-hands)
   if (dist(pts[8], center) > palm * 0.85 || dist(pts[12], center) > palm * 0.85) {
     return false;
   }
@@ -90,19 +102,18 @@ function isThumbsDown(pts) {
   if (dist(pts[4], pts[6]) < palm * 0.34) return false;
   if (dist(pts[4], center) < palm * 0.6) return false;
 
-  // Thumb pointing predominantly downward (+Y in screen space)
-  const downwardRatio = dy / thumbLen;
-  return (
-    dy > 0 &&
-    downwardRatio > 0.58 &&
-    pts[4].y > pts[3].y &&
-    pts[4].y > pts[5].y
-  );
+  const downProj = dot(dx, dy, down.x, down.y) / thumbLen;
+  const tipBelowIp = dot(pts[4].x - pts[3].x, pts[4].y - pts[3].y, down.x, down.y) > 0;
+  const tipBelowIndex = dot(pts[4].x - pts[5].x, pts[4].y - pts[5].y, down.x, down.y) > 0;
+
+  return downProj > 0.54 && tipBelowIp && tipBelowIndex;
 }
 
-function detectTwoHandHeart(hands) {
-  if (hands.length < 2) return null;
+function detectTwoHandHearts(hands, down) {
+  const matches = [];
+  if (hands.length < 2) return { hearts: [], usedIndices: new Set() };
 
+  const candidates = [];
   for (let i = 0; i < hands.length; i++) {
     for (let j = i + 1; j < hands.length; j++) {
       const a = hands[i];
@@ -111,7 +122,6 @@ function detectTwoHandHeart(hands) {
       const mB = getPalmMetrics(b);
       const avgPalm = (mA.palm + mB.palm) * 0.5;
 
-      // Top arch: index/middle fingertips close together
       const topCandidates = [
         { p1: a[8], p2: b[8], d: dist(a[8], b[8]) },
         { p1: a[12], p2: b[12], d: dist(a[12], b[12]) },
@@ -120,24 +130,26 @@ function detectTwoHandHeart(hands) {
       ];
       topCandidates.sort((u, v) => u.d - v.d);
       const bestTop = topCandidates[0];
-
-      // Bottom vertex: thumbs meet below the top arch
       const thumbDist = dist(a[4], b[4]);
-      if (bestTop.d > avgPalm * 1.1 || thumbDist > avgPalm * 0.95) {
+
+      if (bestTop.d > avgPalm * 1.12 || thumbDist > avgPalm * 0.98) {
         continue;
       }
 
       const topMid = midpoint(bestTop.p1, bestTop.p2);
       const thumbMid = midpoint(a[4], b[4]);
-      const verticalSpan = thumbMid.y - topMid.y;
+      const spanDown = dot(
+        thumbMid.x - topMid.x,
+        thumbMid.y - topMid.y,
+        down.x,
+        down.y
+      );
 
-      if (verticalSpan < avgPalm * 0.24) continue;
+      if (spanDown < avgPalm * 0.22) continue;
 
-      // Wrists sit on opposite sides framing the heart
       const wristSpan = dist(a[0], b[0]);
       if (wristSpan < thumbDist * 0.85 || wristSpan < avgPalm * 0.9) continue;
 
-      // Fingers shouldn't be collapsed completely into closed fists
       if (
         dist(a[8], mA.center) < mA.palm * 0.42 &&
         dist(b[8], mB.center) < mB.palm * 0.42
@@ -145,38 +157,47 @@ function detectTwoHandHeart(hands) {
         continue;
       }
 
-      return {
+      candidates.push({
+        i,
+        j,
+        score: bestTop.d + thumbDist,
         origin: midpoint(topMid, thumbMid),
         scale: avgPalm,
-      };
+      });
     }
   }
-  return null;
+
+  candidates.sort((u, v) => u.score - v.score);
+  const usedIndices = new Set();
+  for (const cand of candidates) {
+    if (usedIndices.has(cand.i) || usedIndices.has(cand.j)) continue;
+    usedIndices.add(cand.i);
+    usedIndices.add(cand.j);
+    matches.push({ origin: cand.origin, scale: cand.scale });
+  }
+
+  return { hearts: matches, usedIndices };
 }
 
-function detectFingerHeart(pts) {
+function detectFingerHeart(pts, up) {
   const { center, palm } = getPalmMetrics(pts);
 
-  // Thumb tip and index tip pinched/crossed closely
   const pinchDist = dist(pts[4], pts[8]);
   if (pinchDist > palm * 0.34) return null;
 
-  // Remaining 3 fingers curled
   const middleCurled = isFingerCurled(pts, 9, 10, 12, palm, center);
   const ringCurled = isFingerCurled(pts, 13, 14, 16, palm, center);
   const pinkyCurled = isFingerCurled(pts, 17, 18, 20, palm, center);
   if (!middleCurled || !ringCurled || !pinkyCurled) return null;
 
-  // Upright hand: pinch is clearly above wrist and above middle knuckle
-  if (
-    pts[8].y > pts[0].y - palm * 0.55 ||
-    pts[4].y > pts[0].y - palm * 0.5 ||
-    pts[8].y > pts[10].y - palm * 0.05
-  ) {
+  const indexUp = dot(pts[8].x - pts[0].x, pts[8].y - pts[0].y, up.x, up.y);
+  const thumbUp = dot(pts[4].x - pts[0].x, pts[4].y - pts[0].y, up.x, up.y);
+  const aboveMiddlePip = dot(pts[8].x - pts[10].x, pts[8].y - pts[10].y, up.x, up.y);
+
+  if (indexUp < palm * 0.52 || thumbUp < palm * 0.46 || aboveMiddlePip < palm * 0.04) {
     return null;
   }
 
-  // Distinguish from a collapsed tight fist
   if (dist(pts[8], center) < palm * 0.65) return null;
 
   return {
@@ -185,7 +206,32 @@ function detectFingerHeart(pts) {
   };
 }
 
-function detectRockSign(pts) {
+function detectPeaceSign(pts, up) {
+  const { center, palm } = getPalmMetrics(pts);
+
+  const indexUp = isFingerExtended(pts, 5, 6, 8, palm);
+  const middleUp = isFingerExtended(pts, 9, 10, 12, palm);
+  const ringCurled = isFingerCurled(pts, 13, 14, 16, palm, center);
+  const pinkyCurled = isFingerCurled(pts, 17, 18, 20, palm, center);
+
+  if (!indexUp || !middleUp || !ringCurled || !pinkyCurled) return null;
+
+  // V-gap between index and middle tips
+  if (dist(pts[8], pts[12]) < palm * 0.2) return null;
+
+  const avgTip = midpoint(pts[8], pts[12]);
+  const tipUpProj = dot(avgTip.x - pts[0].x, avgTip.y - pts[0].y, up.x, up.y);
+  if (tipUpProj < palm * 0.3) return null;
+
+  return {
+    indexTip: pts[8],
+    middleTip: pts[12],
+    palmCenter: center,
+    palmSize: palm,
+  };
+}
+
+function detectRockSign(pts, up) {
   const { center, palm } = getPalmMetrics(pts);
 
   const indexUp = isFingerExtended(pts, 5, 6, 8, palm);
@@ -195,10 +241,11 @@ function detectRockSign(pts) {
 
   if (!indexUp || !pinkyUp || !middleCurled || !ringCurled) return null;
 
-  // Horns clearly separated and hand held predominantly upright
-  if (dist(pts[8], pts[20]) < palm * 0.52) return null;
-  const avgTipY = (pts[8].y + pts[20].y) * 0.5;
-  if (avgTipY > pts[0].y - palm * 0.28) return null;
+  if (dist(pts[8], pts[20]) < palm * 0.5) return null;
+
+  const avgTip = midpoint(pts[8], pts[20]);
+  const tipUpProj = dot(avgTip.x - pts[0].x, avgTip.y - pts[0].y, up.x, up.y);
+  if (tipUpProj < palm * 0.25) return null;
 
   return {
     indexTip: pts[8],
@@ -209,14 +256,16 @@ function detectRockSign(pts) {
 }
 
 /**
- * Classifies active gestures from an array of hands (each 21 {x, y, z} landmarks).
+ * Classifies active gestures from up to 4 hands (21 {x, y, z} landmarks each).
  */
-export function analyzeHands(hands) {
+export function analyzeHands(hands, worldAngle = 0) {
   const result = {
     rain: false,
     rainOrigins: [],
     love: false,
     loveOrigins: [],
+    sakura: false,
+    sakuraHands: [],
     rock: false,
     rockHands: [],
     primaryGesture: null,
@@ -224,37 +273,47 @@ export function analyzeHands(hands) {
 
   if (!hands || hands.length === 0) return result;
 
-  // 1. Check two-hand heart first so touching thumbs don't misread as thumbs-down
-  const twoHandHeart = detectTwoHandHeart(hands);
-  if (twoHandHeart) {
+  const { down, up } = getGravityAxes(worldAngle);
+  const { hearts, usedIndices } = detectTwoHandHearts(hands, down);
+
+  if (hearts.length > 0) {
     result.love = true;
-    result.loveOrigins.push(twoHandHeart);
+    result.loveOrigins.push(...hearts);
   }
 
-  // 2. Check per-hand poses
-  for (const pts of hands) {
-    if (!twoHandHeart) {
-      const fingerHeart = detectFingerHeart(pts);
+  for (let i = 0; i < hands.length; i++) {
+    const pts = hands[i];
+    const inTwoHandHeart = usedIndices.has(i);
+
+    if (!inTwoHandHeart) {
+      const fingerHeart = detectFingerHeart(pts, up);
       if (fingerHeart) {
         result.love = true;
         result.loveOrigins.push(fingerHeart);
+        continue;
       }
     }
 
-    const rock = detectRockSign(pts);
+    const peace = detectPeaceSign(pts, up);
+    if (peace) {
+      result.sakura = true;
+      result.sakuraHands.push(peace);
+    }
+
+    const rock = detectRockSign(pts, up);
     if (rock) {
       result.rock = true;
       result.rockHands.push(rock);
     }
 
-    if (!twoHandHeart && isThumbsDown(pts)) {
+    if (!inTwoHandHeart && isThumbsDown(pts, down)) {
       result.rain = true;
       result.rainOrigins.push({ x: pts[4].x, y: pts[4].y });
     }
   }
 
-  // Priority when multiple hands show different poses: love > rock > rain
   if (result.love) result.primaryGesture = "love";
+  else if (result.sakura) result.primaryGesture = "sakura";
   else if (result.rock) result.primaryGesture = "rock";
   else if (result.rain) result.primaryGesture = "rain";
 
@@ -265,12 +324,13 @@ export function analyzeHands(hands) {
  * Debounces and holds gestures briefly across frames to prevent flickering.
  */
 export class GestureStabilizer {
-  constructor({ confirmFrames = 3, holdMs = 340 } = {}) {
+  constructor({ confirmFrames = 3, holdMs = 360 } = {}) {
     this.confirmFrames = confirmFrames;
     this.holdMs = holdMs;
     this.state = {
       rain: { count: 0, lastActiveAt: -Infinity, active: false, origins: [] },
       love: { count: 0, lastActiveAt: -Infinity, active: false, origins: [] },
+      sakura: { count: 0, lastActiveAt: -Infinity, active: false, hands: [] },
       rock: { count: 0, lastActiveAt: -Infinity, active: false, hands: [] },
     };
   }
@@ -278,10 +338,12 @@ export class GestureStabilizer {
   update(raw, now) {
     this._step("rain", raw.rain, now, "origins", raw.rainOrigins);
     this._step("love", raw.love, now, "origins", raw.loveOrigins);
+    this._step("sakura", raw.sakura, now, "hands", raw.sakuraHands);
     this._step("rock", raw.rock, now, "hands", raw.rockHands);
 
     let primary = null;
     if (this.state.love.active) primary = "love";
+    else if (this.state.sakura.active) primary = "sakura";
     else if (this.state.rock.active) primary = "rock";
     else if (this.state.rain.active) primary = "rain";
 
@@ -290,6 +352,8 @@ export class GestureStabilizer {
       rainOrigins: this.state.rain.origins,
       love: this.state.love.active,
       loveOrigins: this.state.love.origins,
+      sakura: this.state.sakura.active,
+      sakuraHands: this.state.sakura.hands,
       rock: this.state.rock.active,
       rockHands: this.state.rock.hands,
       primaryGesture: primary,
@@ -322,6 +386,7 @@ export class GestureStabilizer {
     }
     this.state.rain.origins = [];
     this.state.love.origins = [];
+    this.state.sakura.hands = [];
     this.state.rock.hands = [];
   }
 }
